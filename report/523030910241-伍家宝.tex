@@ -1,0 +1,187 @@
+\documentclass[a4paper]{article}
+
+\usepackage{ReportTemplate}
+
+\usepackage{setspace}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\lstset{%
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue},
+  commentstyle=\color{gray},
+  breaklines=true,
+  columns=fullflexible,
+}
+
+\title{Project 1：语音端点检测}
+\name{伍家宝}
+\studentid{523030910241}
+
+\begin{document}
+
+\maketitle
+
+\section{基于线性分类器和语音短时能量的简单语音端点检测算法}
+
+\subsection{数据预处理及特征提取}
+
+本实验采用 16kHz 采样率的语音，采用固定的分帧参数：帧长 32ms、帧移 8ms。标签由文本格式的时间戳转换为帧级二值标记，并在末尾补零以与特征帧数对齐。
+
+Task1 提取三种短时特征：
+\begin{itemize}
+  \item \textbf{短时能量}：计算每一帧的信号功率，取对数值以适应人耳听觉的对数特性。语音段通常具有较高的能量，而静音段能量较低。
+  \item \textbf{过零率（Zero Crossing Rate, ZCR）}：统计每一帧内信号过零的次数。浊音段过零率较低，清音段过零率较高，因此过零率有助于判别语音段的有声/无声属性。
+  \item \textbf{频谱熵}：对每帧进行 FFT 获得功率谱，计算其香农熵 $H = -\sum_i p_i \log p_i$（其中 $p_i$ 为归一化后的功率）。语音频谱熵通常较低（能量集中），噪声频谱熵较高（能量分散）。
+\end{itemize}
+
+经过特征提取后，所有特征进行标准化处理（减去训练集均值，除以标准差）。
+
+\subsection{算法描述}
+
+为满足题目约束，本实验中 \textbf{Task1 不使用训练集（train split）} 的数据；所有模型选择与阈值调优均只在开发集（dev split）上进行内部划分和验证。具体策略如下：
+\begin{itemize}
+  \item 数据划分：对开发集的帧级特征和标签在帧维度上做一次内部划分，按 80\%/20\% 划分为训练子集（tr）和验证子集（val），用于模型拟合与阈值搜索。
+  \item 模型与策略：实现两种判别策略：逻辑回归（Logistic）与能量阈值基线（Threshold）。
+    \begin{itemize}
+      \item \textbf{逻辑回归（Logistic）}：在 tr 子集上标准化（StandardScaler）并训练 LogisticRegression（\texttt{class\_weight="balanced"}），在 val 子集上计算预测概率并搜索最优阈值。
+      \item \textbf{能量阈值基线（Threshold）}：仅使用短时能量（特征向量第 0 列），在 tr 子集上计算标准化后能量的均值 $\mu$ 与标准差 $\sigma$，对 val 子集应用 $\mathrm{sigmoid}((e-\mu)/\sigma)$ 得到概率并搜索最优阈值。
+    \end{itemize}
+  \item 阈值搜索：在验证子集（val）上对概率阈值在 $[0.1,0.9]$ 区间内做网格搜索（161 点），以 Accuracy 为优化目标选择最佳阈值。
+  \item 后处理：对帧级二值序列应用同样的后处理流程：中值平滑（kernel size=5），去除小于 3 帧的语音段，填补小于等于 3 帧的静音间隙，然后将帧索引转换为时间戳输出。
+  \item 模型保存：训练好的逻辑回归模型与 StandardScaler、或能量统计量 $\mu,\sigma$ 将被序列化保存（用于对测试集进行推理）。
+\end{itemize}
+
+\textbf{伪代码} \\
+下面给出 Task1 的简要伪代码，说明训练/验证与推理流程：
+\begin{lstlisting}[language=Python]
+# 输入：dev_split_frames, dev_split_labels, test_utts
+# 输出：dev_metrics_task1_*.json, test_label_*.txt, model 文件
+
+# 1. 从 dev split 获取帧级特征和标签
+dev_x, dev_y = extract_frames_from_dev()
+
+# 2. 在帧上做内部划分：80% 作为 tr，20% 作为 val
+tr_x, val_x, tr_y, val_y = train_test_split(dev_x, dev_y, test_size=0.2, random_state=42)
+
+# 3. 标准化（基于 tr）
+scaler = StandardScaler().fit(tr_x)
+tr_x_std = scaler.transform(tr_x)
+val_x_std = scaler.transform(val_x)
+
+if mode == 'logistic':
+  # 4a. 训练逻辑回归（基于 tr）
+  clf = LogisticRegression(class_weight='balanced').fit(tr_x_std, tr_y)
+  val_score = clf.predict_proba(val_x_std)[:,1]
+  save_model(clf, scaler)
+else:
+  # 4b. 能量阈值基线：取特征第 0 列
+  mu = tr_x_std[:,0].mean(); sigma = tr_x_std[:,0].std()+eps
+  val_score = sigmoid((val_x_std[:,0]-mu)/sigma)
+  save_energy_stats(mu, sigma, scaler)
+
+# 5. 在 val 上搜索最佳阈值（grid search）
+best_thr = search_best_threshold(val_y, val_score, lo=0.1, hi=0.9, num=161)
+dev_metrics = evaluate_scores(val_y, val_score, threshold=best_thr)
+save_json('dev_metrics_task1_{mode}.json', dev_metrics)
+
+# 6. 用保存的模型/统计量对测试集做推理并后处理
+for utt in test_utts:
+  feats = extract_frames(utt)
+  feats_std = scaler.transform(feats)
+  if mode == 'logistic': prob = clf.predict_proba(feats_std)[:,1]
+  else: prob = sigmoid((feats_std[:,0]-mu)/sigma)
+  binary = postprocess_prob(prob, threshold=best_thr, ...)
+  timestamps = frames_to_timestamps(binary)
+  write_label(utt, timestamps)
+\end{lstlisting}
+
+上述流程确保 \textbf{Task1 未使用 train 分割的数据}，所有模型选择和超参搜索均在 dev 的内部训练/验证划分上完成，最终使用在 tr 上训练得到的模型/统计量对测试集做推理。
+
+\subsection{实验结果}
+
+Task1 在开发集上的性能见表 \ref{tab:task1_results}。
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Task1 开发集评估结果}
+  \label{tab:task1_results}
+  \begin{tabular}{lcccc}
+    \toprule
+    模型 & Accuracy & AUC & EER & F1\\
+    \midrule
+    阈值判断 & 0.9139 & 0.9483 & 0.1034 & 0.9474\\
+    逻辑回归 & \textbf{0.9143} & \textbf{0.9561} & \textbf{0.1006} & \textbf{0.9474}\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+短时特征虽然计算效率高，但特征维数较少（仅 3 维），导致语音和静音间的判别能力有限。特别地，低能量的尾音或弱辅音容易被漏检，对背景噪声的鲁棒性也较差。
+
+\section{基于统计模型分类器和语音频域特征的语音端点检测算法}
+
+\subsection{数据预处理及特征提取}
+
+Task2 采用频域特征以获得更丰富的信息表示。首先对音频进行短时傅立叶变换（STFT），窗函数采用 Hann 窗。
+
+特征提取采用 MFCC（梅尔频率倒谱系数）：
+\begin{itemize}
+  \item 计算 13 阶 MFCC 系数；
+  \item 计算一阶差分（delta）和二阶差分（delta-delta），得到 $13 \times 3 = 39$ 维特征向量。
+\end{itemize}
+
+归一化处理采用全局 CMVN（倒谱均值方差归一化）：在训练集上计算全局均值和标准差，训练和测试阶段均使用这些全局统计量对特征进行归一化，保证训练与测试的一致性。
+
+\subsection{算法描述}
+
+Task2 实现了两种分类器：高斯混合模型（GMM）和深度神经网络（DNN）。
+
+\subsubsection{GMM 方法}
+\begin{itemize}
+  \item 训练阶段：分别为语音帧和静音帧训练两个独立的 GMM（混合数 $n\_components=8$，协方差类型为对角矩阵）。为提高数值稳定性，设置正则化系数 $\text{reg\_covar}=10^{-4}$。
+  \item 评分方法：对测试帧计算对数似然比 $\text{LLR} = \log P_{\text{speech}} - \log P_{\text{silence}}$，通过 Sigmoid 变换将其映射至 $[0,1]$。
+  \item 阈值选择：在开发集上进行网格搜索，选择最优阈值。
+\end{itemize}
+
+\subsubsection{DNN 方法}
+\begin{itemize}
+  \item 模型结构：采用 3 层多层感知机（MLP），输入层 39 维，隐层 128 维，Dropout 率 0.2，最后一层输出 1 个神经元。
+  \item 训练：使用带正例权重的二进制交叉熵损失 $\text{BCEWithLogitsLoss}(\text{pos\_weight})$，权重 $\text{pos\_weight} = \frac{N_{\text{neg}}}{N_{\text{pos}}}$ 以处理类别不平衡。学习率 $10^{-3}$，Batch size 32，共训练 10 个 Epoch。
+  \item 上下文拼帧：每一帧的输入由左右各 2 帧的特征拼接而成（共 $5 \times 39 = 195$ 维），增强帧间时序连贯性。
+  \item 推理：在开发集上进行阈值搜索，选择最优阈值用于测试集预测。
+\end{itemize}
+
+两种方法均采用相同的后处理步骤。
+
+\subsection{实验结果}
+
+Task2 两种分类器在开发集上的性能见表 \ref{tab:task2_results}。
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Task2 开发集评估结果}
+  \label{tab:task2_results}
+  \begin{tabular}{lcccc}
+    \toprule
+    模型 + 特征 & Accuracy & AUC & EER & F1\\
+    \midrule
+    GMM + FBank & 0.8928 & 0.9497 & 0.1050 & 0.9312\\
+    GMM + MFCC & 0.9586 & 0.9855 & 0.0520 & 0.9756\\
+    DNN + FBank & 0.9621 & 0.9886 & 0.0439 & 0.9766\\
+    DNN + MFCC & \textbf{0.9763} & \textbf{0.9944} & \textbf{0.0304} & \textbf{0.9861}\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+与 Task1 相比，Task2 性能显著提升。其中 DNN + MFCC 性能最优，相对于 GMM 进一步改进了约 1.8\% 的 Accuracy 和 0.0216 的 EER。这是因为：
+\begin{itemize}
+  \item MFCC 特征（39 维）相比短时特征（3 维）包含更丰富的频谱信息；
+  \item DNN 的非线性建模能力强于 GMM 的线性假设，特别是对语音与静音间的复杂边界区域建模更准确；
+  \item 加权 BCE 损失函数对类别不平衡的处理更精细，且上下文拼帧增强了帧间连贯性。
+\end{itemize}
+
+\end{document}

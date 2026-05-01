@@ -1,0 +1,12 @@
+{
+  "accuracy": 0.8928040333675279,
+  "precision": 0.9762775033746237,
+  "recall": 0.8901112379455058,
+  "f1": 0.9312053355963541,
+  "auc": 0.949655405406152,
+  "eer": 0.10501047007481418,
+  "threshold": 0.1,
+  "feature_type": "fbank",
+  "n_components": 8,
+  "covariance_type": "diag"
+}

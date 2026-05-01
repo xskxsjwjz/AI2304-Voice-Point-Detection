@@ -1,0 +1,12 @@
+{
+  "accuracy": 0.9586132231836838,
+  "precision": 0.976599699360932,
+  "recall": 0.9725257188095408,
+  "f1": 0.9745584514532292,
+  "auc": 0.9854985457714232,
+  "eer": 0.05201594980951471,
+  "threshold": 0.1,
+  "feature_type": "mfcc",
+  "n_components": 8,
+  "covariance_type": "diag"
+}
