@@ -41,64 +41,43 @@ Task1 提取三种短时特征：
 
 \subsection{算法描述}
 
-为满足题目约束，本实验中 \textbf{Task1 不使用训练集（train split）} 的数据；所有模型选择与阈值调优均只在开发集（dev split）上进行内部划分和验证。具体策略如下：
-\begin{itemize}
-  \item 数据划分：对开发集的帧级特征和标签在帧维度上做一次内部划分，按 80\%/20\% 划分为训练子集（tr）和验证子集（val），用于模型拟合与阈值搜索。
-  \item 模型与策略：实现两种判别策略：逻辑回归（Logistic）与能量阈值基线（Threshold）。
-    \begin{itemize}
-      \item \textbf{逻辑回归（Logistic）}：在 tr 子集上标准化（StandardScaler）并训练 LogisticRegression（\texttt{class\_weight="balanced"}），在 val 子集上计算预测概率并搜索最优阈值。
-      \item \textbf{能量阈值基线（Threshold）}：仅使用短时能量（特征向量第 0 列），在 tr 子集上计算标准化后能量的均值 $\mu$ 与标准差 $\sigma$，对 val 子集应用 $\mathrm{sigmoid}((e-\mu)/\sigma)$ 得到概率并搜索最优阈值。
-    \end{itemize}
-  \item 阈值搜索：在验证子集（val）上对概率阈值在 $[0.1,0.9]$ 区间内做网格搜索（161 点），以 Accuracy 为优化目标选择最佳阈值。
-  \item 后处理：对帧级二值序列应用同样的后处理流程：中值平滑（kernel size=5），去除小于 3 帧的语音段，填补小于等于 3 帧的静音间隙，然后将帧索引转换为时间戳输出。
-  \item 模型保存：训练好的逻辑回归模型与 StandardScaler、或能量统计量 $\mu,\sigma$ 将被序列化保存（用于对测试集进行推理）。
-\end{itemize}
+将\textbf{开发集}按照 8：2 划分为训练子集和验证子集，并实现了逻辑回归与阈值判断两种线性分类器，算法伪代码如下：
+\subsubsection{逻辑回归}
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\small]
+开发集按 8:2 划分 -> (train_x, train_y), (val_x, val_y)
 
-\textbf{伪代码} \\
-下面给出 Task1 的简要伪代码，说明训练/验证与推理流程：
-\begin{lstlisting}[language=Python]
-# 输入：dev_split_frames, dev_split_labels, test_utts
-# 输出：dev_metrics_task1_*.json, test_label_*.txt, model 文件
+计算 train_x 的均值 mu 和标准差 sigma
+train_x, val_x <- 标准化(train_x, val_x, mu, sigma)
 
-# 1. 从 dev split 获取帧级特征和标签
-dev_x, dev_y = extract_frames_from_dev()
+训练逻辑回归分类器 clf
 
-# 2. 在帧上做内部划分：80% 作为 tr，20% 作为 val
-tr_x, val_x, tr_y, val_y = train_test_split(dev_x, dev_y, test_size=0.2, random_state=42)
+对于 threshold in [0.1, 0.9] with 161 步:
+    val_score <- clf.predict_probability(val_x)
+    pred <- (val_score >= threshold)
+    accuracy <- evaluate(val_y, pred)
+    如果 accuracy 更优 -> 更新 best_threshold
 
-# 3. 标准化（基于 tr）
-scaler = StandardScaler().fit(tr_x)
-tr_x_std = scaler.transform(tr_x)
-val_x_std = scaler.transform(val_x)
-
-if mode == 'logistic':
-  # 4a. 训练逻辑回归（基于 tr）
-  clf = LogisticRegression(class_weight='balanced').fit(tr_x_std, tr_y)
-  val_score = clf.predict_proba(val_x_std)[:,1]
-  save_model(clf, scaler)
-else:
-  # 4b. 能量阈值基线：取特征第 0 列
-  mu = tr_x_std[:,0].mean(); sigma = tr_x_std[:,0].std()+eps
-  val_score = sigmoid((val_x_std[:,0]-mu)/sigma)
-  save_energy_stats(mu, sigma, scaler)
-
-# 5. 在 val 上搜索最佳阈值（grid search）
-best_thr = search_best_threshold(val_y, val_score, lo=0.1, hi=0.9, num=161)
-dev_metrics = evaluate_scores(val_y, val_score, threshold=best_thr)
-save_json('dev_metrics_task1_{mode}.json', dev_metrics)
-
-# 6. 用保存的模型/统计量对测试集做推理并后处理
-for utt in test_utts:
-  feats = extract_frames(utt)
-  feats_std = scaler.transform(feats)
-  if mode == 'logistic': prob = clf.predict_proba(feats_std)[:,1]
-  else: prob = sigmoid((feats_std[:,0]-mu)/sigma)
-  binary = postprocess_prob(prob, threshold=best_thr, ...)
-  timestamps = frames_to_timestamps(binary)
-  write_label(utt, timestamps)
+在测试集评估: test_pred <- predict(test_x, best_threshold)
 \end{lstlisting}
 
-上述流程确保 \textbf{Task1 未使用 train 分割的数据}，所有模型选择和超参搜索均在 dev 的内部训练/验证划分上完成，最终使用在 tr 上训练得到的模型/统计量对测试集做推理。
+\subsubsection{阈值判断}
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\small]
+开发集按 8:2 划分 -> (train_x, train_y), (val_x, val_y)
+
+提取短时能量 (第1列): energy_train, energy_val
+
+计算 mu = mean(energy_train), sigma = std(energy_train)
+energy_norm <- (energy - mu) / sigma
+
+val_score <- sigmoid(energy_norm_val)
+
+对于 threshold in [0.1, 0.9] with 161 步:
+    pred <- (val_score >= threshold)
+    accuracy <- evaluate(val_y, pred)
+    如果 accuracy 更优 -> 更新 best_threshold
+\end{lstlisting}
+
+两种方法均在开发集上进行阈值搜索，选择最佳阈值后在测试集上进行评估。
 
 \subsection{实验结果}
 
@@ -119,7 +98,10 @@ Task1 在开发集上的性能见表 \ref{tab:task1_results}。
   \end{tabular}
 \end{table}
 
-短时特征虽然计算效率高，但特征维数较少（仅 3 维），导致语音和静音间的判别能力有限。特别地，低能量的尾音或弱辅音容易被漏检，对背景噪声的鲁棒性也较差。
+从表 \ref{tab:task1_results} 可见，两种线性分类器性能相近，其中逻辑回归略优于阈值判断方法。具体地：
+
+采用的短时特征仅有 3 维（短时能量、过零率、频谱熵），特征表达能力有限，导致线性模型的最高性能停留在 91\% 左右。
+短时特征虽然计算高效，但对低能量的尾音、弱辅音易漏检，对背景噪声的鲁棒性较差，不适合实际的高噪音环境。
 
 \section{基于统计模型分类器和语音频域特征的语音端点检测算法}
 
@@ -127,10 +109,10 @@ Task1 在开发集上的性能见表 \ref{tab:task1_results}。
 
 Task2 采用频域特征以获得更丰富的信息表示。首先对音频进行短时傅立叶变换（STFT），窗函数采用 Hann 窗。
 
-特征提取采用 MFCC（梅尔频率倒谱系数）：
+特征提取采用 MFCC（梅尔频率倒谱系数）和 FBank（梅尔滤波器组能量）：
 \begin{itemize}
-  \item 计算 13 阶 MFCC 系数；
-  \item 计算一阶差分（delta）和二阶差分（delta-delta），得到 $13 \times 3 = 39$ 维特征向量。
+  \item MFCC：计算 13 阶 MFCC，并计算一阶和二阶差分，得到 $13 \times 3 = 39$ 维特征向量；
+  \item FBank：计算 40 维梅尔滤波器组能量，取对数得到 log-mel 特征；
 \end{itemize}
 
 归一化处理采用全局 CMVN（倒谱均值方差归一化）：在训练集上计算全局均值和标准差，训练和测试阶段均使用这些全局统计量对特征进行归一化，保证训练与测试的一致性。
@@ -140,21 +122,60 @@ Task2 采用频域特征以获得更丰富的信息表示。首先对音频进�
 Task2 实现了两种分类器：高斯混合模型（GMM）和深度神经网络（DNN）。
 
 \subsubsection{GMM 方法}
-\begin{itemize}
-  \item 训练阶段：分别为语音帧和静音帧训练两个独立的 GMM（混合数 $n\_components=8$，协方差类型为对角矩阵）。为提高数值稳定性，设置正则化系数 $\text{reg\_covar}=10^{-4}$。
-  \item 评分方法：对测试帧计算对数似然比 $\text{LLR} = \log P_{\text{speech}} - \log P_{\text{silence}}$，通过 Sigmoid 变换将其映射至 $[0,1]$。
-  \item 阈值选择：在开发集上进行网格搜索，选择最优阈值。
-\end{itemize}
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\small]
+开发集按 8:2 划分 -> (train_x, train_y), (val_x, val_y)
+
+分离帧: X_speech <- train_x[y=1], X_silence <- train_x[y=0]
+
+训练 GMM 模型:
+    GMM_speech.fit(X_speech, n_components=8)
+    GMM_silence.fit(X_silence, n_components=8)
+
+计算对数似然比: LLR <- log p_speech(val_x) - log p_silence(val_x)
+
+val_score <- sigmoid(LLR)
+
+对于 threshold in [0.1, 0.9] with 161 步:
+    pred <- (val_score >= threshold)
+    accuracy <- evaluate(val_y, pred)
+    如果 accuracy 更优 -> 更新 best_threshold
+
+测试集预测: test_pred <- predict(test_x, best_threshold)
+\end{lstlisting}
 
 \subsubsection{DNN 方法}
-\begin{itemize}
-  \item 模型结构：采用 3 层多层感知机（MLP），输入层 39 维，隐层 128 维，Dropout 率 0.2，最后一层输出 1 个神经元。
-  \item 训练：使用带正例权重的二进制交叉熵损失 $\text{BCEWithLogitsLoss}(\text{pos\_weight})$，权重 $\text{pos\_weight} = \frac{N_{\text{neg}}}{N_{\text{pos}}}$ 以处理类别不平衡。学习率 $10^{-3}$，Batch size 32，共训练 10 个 Epoch。
-  \item 上下文拼帧：每一帧的输入由左右各 2 帧的特征拼接而成（共 $5 \times 39 = 195$ 维），增强帧间时序连贯性。
-  \item 推理：在开发集上进行阈值搜索，选择最优阈值用于测试集预测。
-\end{itemize}
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\small]
+模型: 3层 MLP (195 -> 128 -> 128 -> 1)
+    Dropout: 0.2, 激活函数: ReLU
 
-两种方法均采用相同的后处理步骤。
+计算类别权重: pos_weight = N_neg / N_pos
+
+损失函数: BCEWithLogitsLoss(pos_weight)
+优化器: Adam(lr=1e-3)
+
+上下文拼帧: x_context <- [x_{t-2}, x_{t-1}, x_t, x_{t+1}, x_{t+2}]
+            输入维度: 5 x 39 = 195
+
+训练:
+    for epoch = 1 to 10:
+        x_context, y <- batch_size 32
+        前向传播 -> 计算损失 -> 反向传播
+
+验证和阈值搜索:
+    val_score <- model(val_x_context)
+    对于 threshold in [0.1, 0.9] with 161 步:
+        pred <- (val_score >= threshold)
+        accuracy <- evaluate(val_y, pred)
+        如果 accuracy 更优 -> 更新 best_threshold
+\end{lstlisting}
+
+两种方法均采用相同的后处理步骤：
+
+\begin{enumerate}
+  \item \textbf{中值平滑}：使用大小为 5 的中值滤波器平滑二值序列，去除孤立的单帧误检；
+  \item \textbf{填充短间隙}：对静音段中长度不超过 3 帧的短间隙进行填充，连接被短暂静音分割的语音段；
+  \item \textbf{去除短语音段}：删除长度不足 3 帧的语音片段，进一步降低误检。
+\end{enumerate}
 
 \subsection{实验结果}
 
@@ -177,11 +198,32 @@ Task2 两种分类器在开发集上的性能见表 \ref{tab:task2_results}。
   \end{tabular}
 \end{table}
 
-与 Task1 相比，Task2 性能显著提升。其中 DNN + MFCC 性能最优，相对于 GMM 进一步改进了约 1.8\% 的 Accuracy 和 0.0216 的 EER。这是因为：
-\begin{itemize}
-  \item MFCC 特征（39 维）相比短时特征（3 维）包含更丰富的频谱信息；
-  \item DNN 的非线性建模能力强于 GMM 的线性假设，特别是对语音与静音间的复杂边界区域建模更准确；
-  \item 加权 BCE 损失函数对类别不平衡的处理更精细，且上下文拼帧增强了帧间连贯性。
-\end{itemize}
+由表\ref{tab:task2_results}可知，使用统计模型分类器的分类效果相较于线性分类器有较大提升。其中使用 MFCC 特征相比使用 FBank 特征均带来性能提升。这说明 MFCC 比 FBank 在语音端点检测任务中更具判别性。
+
+在相同特征下，DNN 相比 GMM 都展现出更强的建模能力。这是因为 DNN 的多层非线性激活函数能够学习更复杂的语音/静音判别边界；加权 BCE 损失函数更有效地处理了类别不平衡问题；
+上下文拼帧为模型提供了帧间的时序信息，增强了特征的鲁棒性。
+
+\appendix
+
+\section{最优阈值汇总}
+
+在开发集上通过网格搜索得到的最优阈值如下：
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{各任务最优阈值}
+  \label{tab:optimal_thresholds}
+  \begin{tabular}{lllc}
+    \toprule
+    任务 & 模型 & 特征 & 最优阈值 \\
+    \midrule
+    Task1 & 阈值判断 & 短时特征 & 0.2850 \\
+    Task1 & 逻辑回归 & 短时特征 & 0.2350 \\
+    Task2 & GMM & MFCC & 0.1000 \\
+    Task2 & DNN & MFCC & 0.1800 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \end{document}

@@ -77,13 +77,3 @@ python task2/run_gmm.py --utt-limit 20
 python task2/run_dnn.py --utt-limit 20 --epochs 1 --max-train-frames 20000
 python evaluate_models.py
 ```
-
-## Submission packaging
-
-Your final zip should contain:
-- report (PDF/TeX)
-- `task1/` (code + `test_label.txt`)
-- `task2/` (code + `test_label.txt`)
-
-Zip name format:
-`Project1-学号-姓名.zip`
